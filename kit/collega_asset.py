@@ -10,6 +10,26 @@ from config import cartella_asset, leggi
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CFG = json.load(open(os.path.join(R, "kit", "asset.json")))
 verifica = "--verifica" in sys.argv
+WINDOWS = os.name == "nt"
+
+# Su Windows i collegamenti simbolici chiedono la Modalità sviluppatore: per le cartelle
+# si usano le giunzioni (nessun permesso richiesto); i file singoli non si collegano
+# e si leggono direttamente dalla cartella asset.
+def e_collegamento(p):
+    return os.path.islink(p) or (WINDOWS and os.path.isjunction(p))
+
+def togli_collegamento(p):
+    if WINDOWS and os.path.isjunction(p):
+        os.rmdir(p)          # toglie solo la giunzione, non tocca la cartella su Drive
+    else:
+        os.unlink(p)
+
+def collega(dst, src):
+    if WINDOWS and os.path.isdir(dst):
+        import _winapi
+        _winapi.CreateJunction(dst, src)
+    else:
+        os.symlink(dst, src)
 
 A = cartella_asset()
 if not A:
@@ -40,31 +60,37 @@ for ad in sorted(os.listdir(os.path.join(R, "ads"))):
                 rel = os.path.normpath(os.path.join(rel_root, x))
                 coppie.append((os.path.join("ads", ad, rel), os.path.join(root, x)))
 
-mancanti, creati, ok, errori = [], 0, 0, []
+mancanti, creati, ok, errori, file_su_drive = [], 0, 0, [], []
 for p, dst in coppie:
     src = os.path.join(R, p)
-    if p.startswith("ads/") and p.split("/")[-1] in ("lavoro", "video") and not verifica:
+    parti = os.path.normpath(p).split(os.sep)
+    if parti[0] == "ads" and parti[-1] in ("lavoro", "video") and not verifica:
         os.makedirs(dst, exist_ok=True)       # le cartelle di lavoro delle ads si creano se mancano
     if not os.path.exists(dst):
         mancanti.append(dst); continue
-    if os.path.islink(src):
+    if WINDOWS and not os.path.isdir(dst) and not os.path.islink(src):
+        file_su_drive.append(p); continue     # file singolo: su Windows si legge dalla cartella asset
+    if e_collegamento(src):
         if os.path.realpath(src) == os.path.realpath(dst):
             ok += 1; continue
         if verifica:
             errori.append(f"{p} punta altrove"); continue
-        os.unlink(src)
+        togli_collegamento(src)
     elif os.path.exists(src):
         errori.append(f"{p} esiste già come file o cartella vera: spostarlo nella cartella asset (kit/sposta_media.py)"); continue
     if verifica:
         errori.append(f"{p}: collegamento mancante"); continue
     os.makedirs(os.path.dirname(src), exist_ok=True)
-    os.symlink(dst, src); creati += 1
+    collega(dst, src); creati += 1
 
 print(f"ASSET: cartella {A}")
 print(f"ASSET: {ok} collegamenti a posto" + ("" if verifica else f", {creati} creati"))
 for e in errori: print("ASSET: " + e)
+if file_su_drive:
+    print(f"ASSET: {len(file_su_drive)} file singoli non collegati (su Windows si leggono dalla cartella asset, in prodotti/<prodotto>/ads/<ad>/):")
+    for f in file_su_drive: print("ASSET:   " + f)
 for m in mancanti:
-    if not m.rstrip("/").endswith(("/lavoro", "/video")):
+    if os.path.basename(m.rstrip("/\\")) not in ("lavoro", "video"):
         print("ASSET: manca nella cartella asset: " + os.path.relpath(m, A))
 if verifica and errori:
     print("ASSET: lanciare python3 kit/collega_asset.py per sistemare i collegamenti.")
